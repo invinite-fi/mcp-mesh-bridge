@@ -29,6 +29,8 @@ const { values } = parseArgs({
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 const manifest = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'));
+// package.json holds the version, set with `yarn version <x.y.z>`.
+manifest.version = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version;
 if (values.name) {
   manifest.display_name = values.name;
   manifest.name = values.name

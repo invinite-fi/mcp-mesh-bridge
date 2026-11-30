@@ -58,8 +58,8 @@ jobs:
         with:
           node-version-file: .node-version
       - run: node .yarn/releases/yarn-*.cjs install --immutable
-      - name: The tag is the manifest's version
-        run: test "v$(node -p "require('./manifest.json').version")" = "$GITHUB_REF_NAME"
+      - name: The tag is package.json's version
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       - run: node .yarn/releases/yarn-*.cjs bundle
       - name: Release the .mcpb
         env:
