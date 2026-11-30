@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, test } from 'node:test';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
-import { bridge } from '../src/bridge.js';
+import { bridge, describeClient } from '../src/bridge.js';
 import { signIn } from '../src/oauth.js';
 import type { SecretStore } from '../src/store.js';
 import { UPLOAD_META_KEY } from '../src/upload.js';
@@ -421,4 +421,16 @@ test('tools changing on the server have upload support asked again', async () =>
   const res = await callUpload(claude, { path: sample });
   assert.notEqual(res.isError, true, res.content[0]?.text);
   assert.equal(fake.uploaded.size, 1);
+});
+
+test('the client and what it declares are logged as it connects', () => {
+  assert.equal(
+    describeClient({
+      protocolVersion: VERSION,
+      capabilities: { elicitation: { form: {} } },
+      clientInfo: { name: 'claude-ai', version: '0.1.0' },
+    }),
+    'claude-ai 0.1.0 connected: protocol 2025-06-18, capabilities {"elicitation":{"form":{}}}',
+  );
+  assert.equal(describeClient(undefined), 'an unnamed client connected: protocol none, capabilities {}');
 });
