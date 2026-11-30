@@ -10,8 +10,10 @@ import { clip, guardedFetch } from './http.js';
 import { configuredClient, isLoopback, openInBrowser, signIn, type Saved } from './oauth.js';
 import { portFor } from './port.js';
 import { keyFor, platformStore, type SecretStore } from './store.js';
+import pkg from '../package.json' with { type: 'json' };
 
-export const VERSION = '0.1.5';
+/** package.json's, the one place it is written: `yarn version <x.y.z>`. */
+export const VERSION = pkg.version;
 
 export const USAGE = `mcp-mesh-bridge ${VERSION}
 Relays Claude Desktop to an MCP server on a private network, signing in with OAuth.
