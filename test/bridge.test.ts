@@ -432,5 +432,8 @@ test('the client and what it declares are logged as it connects', () => {
     }),
     'claude-ai 0.1.0 connected: protocol 2025-06-18, capabilities {"elicitation":{"form":{}}}',
   );
-  assert.equal(describeClient(undefined), 'an unnamed client connected: protocol none, capabilities {}');
+  assert.equal(
+    describeClient(undefined),
+    'an unnamed client connected: protocol none, capabilities {}',
+  );
 });
