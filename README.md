@@ -133,6 +133,28 @@ that would vanish on one theme can sit on a tile of its own colour.
 Upload that file to your organisation's allowlist. Keep it out of this repository and its releases:
 it names your private server.
 
+A private repository of yours can build it for each new bridge release with
+[`branded.yml`](.github/workflows/branded.yml), which publishes it as that repository's release
+`bridge-<version>`:
+
+```yaml
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+jobs:
+  bridge:
+    permissions:
+      contents: write
+    uses: invinite-fi/mcp-mesh-bridge/.github/workflows/branded.yml@main
+    with:
+      name: Example Knowledge
+      url: https://mcp.example.internal/mcp
+      icon: .github/bridge/icon.png
+```
+
+It builds the latest release once, and a given `version` again when `force` is set.
+
 ## Security
 
 - The bridge listens only on `127.0.0.1`, and only while a sign-in is under way.
