@@ -1,0 +1,117 @@
+name: branded
+
+# A branded build for the repository that calls this: the bridge at a release,
+# with the caller's display name, server URL and icon built in (`yarn
+# bundle:branded`), published as the release `bridge-<version>` of the calling
+# repository. A branded build names its server, so call this from a private
+# repository, whose releases only its readers can download. Without `version`
+# it takes the latest bridge release, once: a release the caller already has
+# is left as it is, unless `force`.
+#
+#   on:
+#     schedule:
+#       - cron: '17 5 * * *'
+#     workflow_dispatch:
+#   jobs:
+#     bridge:
+#       permissions:
+#         contents: write
+#       uses: invinite-fi/mcp-mesh-bridge/.github/workflows/branded.yml@main
+#       with:
+#         name: Example Knowledge
+#         url: https://mcp.example.internal/mcp
+#         icon: .github/bridge/icon.png
+
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: The extension's display name in Claude, such as Example Knowledge
+        type: string
+        required: true
+      url:
+        description: The MCP server's streamable-HTTP address, built in
+        type: string
+        required: true
+      icon:
+        description: A square PNG in the calling repository that reads on light and dark themes alike
+        type: string
+        required: true
+      version:
+        description: The bridge release to build, such as v0.1.4; the latest when empty
+        type: string
+        default: ''
+      force:
+        description: Build and publish it again even when the caller has the release
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  BRIDGE: invinite-fi/mcp-mesh-bridge
+
+jobs:
+  which:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      built: ${{ steps.release.outputs.built }}
+    steps:
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          tag=${VERSION:-$(gh release view --repo "$BRIDGE" --json tagName --jq .tagName)}
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$FORCE" != true ] && gh release view "bridge-$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "bridge-$tag is in $GITHUB_REPOSITORY already"
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: which
+    if: needs.which.outputs.built != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.BRIDGE }}
+          ref: ${{ needs.which.outputs.tag }}
+          path: bridge
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: caller
+          sparse-checkout: ${{ inputs.icon }}
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: bridge/.node-version
+      - name: Build
+        working-directory: bridge
+        env:
+          NAME: ${{ inputs.name }}
+          URL: ${{ inputs.url }}
+          ICON: ${{ github.workspace }}/caller/${{ inputs.icon }}
+        run: |
+          node .yarn/releases/yarn-*.cjs install --immutable
+          node .yarn/releases/yarn-*.cjs bundle:branded --name "$NAME" --url "$URL" --icon "$ICON"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ inputs.name }}
+          TAG: ${{ needs.which.outputs.tag }}
+        run: |
+          file=$(ls bridge/dist/*.mcpb)
+          if gh release view "bridge-$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "bridge-$TAG" "$file" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "bridge-$TAG" "$file" --repo "$GITHUB_REPOSITORY" \
+              --title "$NAME, bridge $TAG" \
+              --notes "Claude Desktop's extension for $NAME: mcp-mesh-bridge $TAG with its server built in. Open the .mcpb to install it, or upload it to the organisation's allowlist."
+          fi
