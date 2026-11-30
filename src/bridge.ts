@@ -98,6 +98,22 @@ const toolNamed = (tools: Tool[], name: string): Tool | undefined =>
 
 const hasToolNamed = (tools: Tool[], name: string): boolean => toolNamed(tools, name) !== undefined;
 
+/**
+ * Which client connected, the protocol version it asked for and the
+ * capabilities it declared: what a server may ask of it, such as elicitation.
+ */
+export const describeClient = (params: unknown): string => {
+  const p = (params ?? {}) as {
+    protocolVersion?: unknown;
+    capabilities?: unknown;
+    clientInfo?: { name?: unknown; version?: unknown };
+  };
+  const name = typeof p.clientInfo?.name === 'string' ? p.clientInfo.name : 'an unnamed client';
+  const version = typeof p.clientInfo?.version === 'string' ? ` ${p.clientInfo.version}` : '';
+  const protocol = typeof p.protocolVersion === 'string' ? p.protocolVersion : 'none';
+  return `${name}${version} connected: protocol ${protocol}, capabilities ${JSON.stringify(p.capabilities ?? {})}`;
+};
+
 /** Relay between `local` (Claude) and the server, until `local` closes. */
 export const bridge = async (local: Transport, opts: BridgeOptions): Promise<void> => {
   const { url, log } = opts;
@@ -379,7 +395,10 @@ export const bridge = async (local: Transport, opts: BridgeOptions): Promise<voi
   };
 
   const deliver = async (m: JSONRPCMessage): Promise<void> => {
-    if (isInitializeRequest(m) && isJSONRPCRequest(m)) initialize = m;
+    if (isInitializeRequest(m) && isJSONRPCRequest(m)) {
+      initialize = m;
+      log(describeClient(m.params));
+    }
     if (isInitializedNotification(m)) initialized = m;
 
     // Intercept the bridge's local file upload tool before relaying to the server,
