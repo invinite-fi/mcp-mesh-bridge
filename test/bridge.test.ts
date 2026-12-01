@@ -9,7 +9,7 @@ import { bridge, describeClient } from '../src/bridge.js';
 import { signIn } from '../src/oauth.js';
 import type { SecretStore } from '../src/store.js';
 import { UPLOAD_META_KEY } from '../src/upload.js';
-import { browser, freePort, memoryStore, startFake, type Fake } from './fake.js';
+import { browser, freePort, memoryStore, MODERN, startFake, type Fake } from './fake.js';
 
 const VERSION = '2025-06-18';
 const cleanups: (() => Promise<void>)[] = [];
@@ -29,10 +29,14 @@ const connect = async (
   url: URL,
   store: SecretStore,
   open: (u: string) => Promise<void>,
-  extra: { clientId?: string; pickFile?: () => Promise<string | undefined> } = {},
+  extra: {
+    clientId?: string;
+    pickFile?: () => Promise<string | undefined>;
+    log?: (message: string) => void;
+  } = {},
 ): Promise<Claude> => {
   const [claude, side] = InMemoryTransport.createLinkedPair();
-  const { pickFile, ...signInExtra } = extra;
+  const { pickFile, log = () => undefined, ...signInExtra } = extra;
   const session = signIn({
     serverUrl: url.href,
     port: await freePort(),
@@ -45,7 +49,7 @@ const connect = async (
   const running = bridge(side, {
     url,
     signIn: session,
-    log: () => undefined,
+    log,
     ...(pickFile ? { pickFile } : {}),
   });
   const answers = new Map<string | number, (m: JSONRPCMessage) => void>();
@@ -78,6 +82,18 @@ const initialize = (c: Claude) =>
     capabilities: {},
     clientInfo: { name: 'test', version: '1' },
   });
+
+/** What a 2026-07-28 client sends in each request's `_meta`, in place of `initialize`. */
+const ENVELOPE = {
+  'io.modelcontextprotocol/protocolVersion': MODERN,
+  'io.modelcontextprotocol/clientCapabilities': { elicitation: { form: {} } },
+  'io.modelcontextprotocol/clientInfo': { name: 'claude-ai', version: '0.2.0' },
+};
+
+const enveloped = (params: Record<string, unknown> = {}, meta: object = ENVELOPE) => ({
+  ...params,
+  _meta: meta,
+});
 
 const result = (m: JSONRPCMessage): Record<string, unknown> => {
   assert.ok('result' in m, `expected a result, got ${JSON.stringify(m)}`);
@@ -421,6 +437,69 @@ test('tools changing on the server have upload support asked again', async () =>
   const res = await callUpload(claude, { path: sample });
   assert.notEqual(res.isError, true, res.content[0]?.text);
   assert.equal(fake.uploaded.size, 1);
+});
+
+test('a 2026-07-28 request carries its version, method and name as headers', async () => {
+  const fake = await started();
+  const lines: string[] = [];
+  const claude = await connect(fake.mcp, memoryStore(), browser().open, {
+    log: (m) => lines.push(m),
+  });
+
+  const discover = result(await claude.request('server/discover', enveloped()));
+  assert.deepEqual(discover.supportedVersions, [MODERN]);
+  const call = result(
+    await claude.request('tools/call', enveloped({ name: 'echo', arguments: { a: 1 } })),
+  );
+  assert.deepEqual(call.content, [{ type: 'text', text: '{"a":1}' }]);
+
+  assert.equal(fake.initializes, 0);
+  assert.deepEqual(fake.modern.at(-1), {
+    method: 'tools/call',
+    version: MODERN,
+    headerMethod: 'tools/call',
+    name: 'echo',
+  });
+  // Logged once, from the envelope, as an `initialize` would be.
+  assert.deepEqual(
+    lines.filter((l) => l.includes('connected')),
+    ['claude-ai 0.2.0 connected: protocol 2026-07-28, capabilities {"elicitation":{"form":{}}}'],
+  );
+});
+
+test("a server's JSON-RPC error answered with 400 reaches Claude as the server wrote it", async () => {
+  const fake = await started();
+  const claude = await connect(fake.mcp, memoryStore(), browser().open);
+  const answer = await claude.request(
+    'server/discover',
+    enveloped({}, { 'io.modelcontextprotocol/protocolVersion': '2099-01-01' }),
+  );
+  assert.ok('error' in answer, JSON.stringify(answer));
+  assert.equal(answer.error.code, -32022);
+  assert.equal(answer.error.message, 'unsupported protocol version 2099-01-01');
+});
+
+test("the bridge's own requests carry the envelope of a 2026-07-28 client", async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mcp-mesh-bridge-modern-'));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  const sample = join(dir, 'Notes.pdf');
+  await writeFile(sample, '%PDF-1.7\nmodern\n');
+
+  const fake = await started({ uploads: true });
+  const claude = await connect(fake.mcp, memoryStore(), browser().open);
+  await claude.request('server/discover', enveloped());
+
+  const upload = result(
+    await claude.request(
+      'tools/call',
+      enveloped({ name: 'upload_local_file', arguments: { path: sample } }),
+    ),
+  ) as { isError?: boolean; content: { text: string }[] };
+  assert.notEqual(upload.isError, true, upload.content[0]?.text);
+  assert.equal(fake.uploaded.size, 1);
+  assert.equal(fake.initializes, 0);
+  assert.ok(fake.modern.some((r) => r.method === 'tools/list'));
+  assert.ok(fake.modern.some((r) => r.name === 'start_upload'));
 });
 
 test('the client and what it declares are logged as it connects', () => {

@@ -7,6 +7,9 @@ import type { AddressInfo } from 'node:net';
 import type { SecretStore } from '../src/store.js';
 
 type Pending = { challenge: string; clientId: string; redirectUri: string };
+
+export const MODERN = '2026-07-28';
+const MODERN_KEY = 'io.modelcontextprotocol/protocolVersion';
 type Rpc = { jsonrpc: '2.0'; id?: string | number; method?: string; params?: unknown };
 
 export type Fake = {
@@ -18,6 +21,13 @@ export type Fake = {
   revoked: { token: string; clientId: string }[];
   initializes: number;
   protocolVersions: string[];
+  /** The standard headers of each 2026-07-28 request, by method. */
+  modern: {
+    method?: string;
+    version: string | undefined;
+    headerMethod: string | undefined;
+    name: string | undefined;
+  }[];
   /** Access tokens the server takes, so a test can expire one. */
   valid: Set<string>;
   /** Binary uploads received via PUT `/uploads/direct/<id>/<token>`. */
@@ -78,6 +88,7 @@ export const startFake = async (
     revoked: [],
     initializes: 0,
     protocolVersions: [],
+    modern: [],
     valid: new Set(),
     uploaded: new Map(),
     forget: () => sessions.clear(),
@@ -196,6 +207,44 @@ export const startFake = async (
         return;
       }
       const msg = JSON.parse(await body(req)) as Rpc;
+      // A 2026-07-28 request needs no session: it carries its version in
+      // `_meta`, and its headers must say what its body does, as rmcp checks.
+      const params = (msg.params ?? {}) as { _meta?: Record<string, unknown>; name?: unknown };
+      const envelope = params._meta?.[MODERN_KEY];
+      const modern = typeof envelope === 'string' && msg.id !== undefined;
+      if (modern) {
+        const header = (n: string) => {
+          const v = req.headers[n];
+          return typeof v === 'string' ? v : undefined;
+        };
+        const seen = {
+          ...(msg.method ? { method: msg.method } : {}),
+          version: header('mcp-protocol-version'),
+          headerMethod: header('mcp-method'),
+          name: header('mcp-name'),
+        };
+        fake.modern.push(seen);
+        const fail = (code: number, message: string) =>
+          json(res, 400, { jsonrpc: '2.0', id: msg.id, error: { code, message } });
+        if (envelope !== MODERN) return fail(-32022, `unsupported protocol version ${envelope}`);
+        if (seen.version !== envelope) return fail(-32020, 'MCP-Protocol-Version header missing');
+        if (seen.headerMethod !== msg.method) return fail(-32020, 'Mcp-Method header missing');
+        if (msg.method === 'tools/call' && seen.name !== params.name) {
+          return fail(-32020, 'Mcp-Name header missing');
+        }
+        if (msg.method === 'server/discover') {
+          json(res, 200, {
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              supportedVersions: [MODERN],
+              capabilities: { tools: {} },
+              serverInfo: { name: 'fake', version: '1' },
+            },
+          });
+          return;
+        }
+      }
       if (msg.method === 'initialize') {
         fake.initializes++;
         const session = randomUUID();
@@ -218,7 +267,7 @@ export const startFake = async (
         return;
       }
       const session = req.headers['mcp-session-id'];
-      if (typeof session !== 'string' || !sessions.has(session)) {
+      if (!modern && (typeof session !== 'string' || !sessions.has(session))) {
         json(res, 404, { jsonrpc: '2.0', error: { code: -32001, message: 'Session not found' } });
         return;
       }

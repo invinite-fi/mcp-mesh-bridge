@@ -22,6 +22,7 @@ import {
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { SignIn } from './oauth.js';
+import { asInitialize, envelopeFetch, envelopeOf } from './era.js';
 import { clip, guardedFetch } from './http.js';
 import {
   handleUploadLocalFile,
@@ -121,6 +122,10 @@ export const bridge = async (local: Transport, opts: BridgeOptions): Promise<voi
   // As Claude sent them, to start a new session if the server forgets one.
   let initialize: JSONRPCRequest | undefined;
   let initialized: JSONRPCMessage | undefined;
+  // The `_meta` envelope of Claude's latest 2026-07-28 request, which the
+  // bridge's own requests carry too, and the client line last logged.
+  let envelope: Record<string, unknown> | undefined;
+  let described: string | undefined;
   let signingIn: Promise<void> | undefined;
   let reopening: Promise<void> | undefined;
   let own = 0;
@@ -193,7 +198,7 @@ export const bridge = async (local: Transport, opts: BridgeOptions): Promise<voi
   const open = async (): Promise<void> => {
     const t = new StreamableHTTPClientTransport(url, {
       authProvider: opts.signIn.provider,
-      fetch: guarded,
+      fetch: envelopeFetch(guarded),
     });
     t.onmessage = (m) => {
       // The server's tools changed: what it supports is asked again with the
@@ -335,6 +340,10 @@ export const bridge = async (local: Transport, opts: BridgeOptions): Promise<voi
     }
   };
 
+  /** Params for a request of the bridge's own, in Claude's envelope when Claude uses one. */
+  const ownParams = (params: Record<string, unknown>): Record<string, unknown> | undefined =>
+    envelope ? { ...params, _meta: envelope } : Object.keys(params).length ? params : undefined;
+
   /** Call a remote MCP tool on behalf of the bridge, handling session recovery. */
   const callRemoteTool = async (
     name: string,
@@ -344,7 +353,7 @@ export const bridge = async (local: Transport, opts: BridgeOptions): Promise<voi
       jsonrpc: '2.0',
       id: `mcp-mesh-bridge-${++own}`,
       method: 'tools/call',
-      params: { name, arguments: args },
+      params: ownParams({ name, arguments: args }),
     };
     const answer = await waitForAnswer(req.id, () => sendWithSession(req));
     if (isJSONRPCErrorResponse(answer)) {
@@ -363,11 +372,12 @@ export const bridge = async (local: Transport, opts: BridgeOptions): Promise<voi
       let cursor: string | undefined;
       let foundStart = false;
       for (let page = 0; page < MAX_TOOLS_LIST_PAGES; page++) {
+        const params = ownParams(cursor ? { cursor } : {});
         const req: JSONRPCRequest = {
           jsonrpc: '2.0',
           id: `mcp-mesh-bridge-${++own}`,
           method: 'tools/list',
-          ...(cursor ? { params: { cursor } } : {}),
+          ...(params ? { params } : {}),
         };
         const answer = await waitForAnswer(req.id, () => sendWithSession(req));
         if (!isJSONRPCResultResponse(answer)) break;
@@ -398,6 +408,14 @@ export const bridge = async (local: Transport, opts: BridgeOptions): Promise<voi
     if (isInitializeRequest(m) && isJSONRPCRequest(m)) {
       initialize = m;
       log(describeClient(m.params));
+    } else if (isJSONRPCRequest(m)) {
+      // A 2026-07-28 client says who it is with every request.
+      const env = envelopeOf(m.params);
+      if (env) {
+        envelope = env;
+        const line = describeClient(asInitialize(env));
+        if (line !== described) log((described = line));
+      }
     }
     if (isInitializedNotification(m)) initialized = m;
 
