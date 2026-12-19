@@ -62,7 +62,7 @@ jobs:
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       # The release notes: CHANGELOG.md's section for the version and its compare link.
       - id: notes
-        uses: eetu/actions/release-notes@22105e17aed5ade37e93ccb2c670477aa0076109 # v1.0.0
+        uses: invinite-fi/ci-workflows/release-notes@main
       - run: node .yarn/releases/yarn-*.cjs bundle
       - name: Release the .mcpb
         env:
