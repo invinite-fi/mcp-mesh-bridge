@@ -61,10 +61,11 @@ jobs:
       - name: The tag is package.json's version
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       # The release notes: CHANGELOG.md's section for the version and its compare link.
-      - name: CHANGELOG.md has the version's notes
-        run: scripts/release-notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+      - id: notes
+        uses: eetu/actions/release-notes@22105e17aed5ade37e93ccb2c670477aa0076109 # v1.0.0
       - run: node .yarn/releases/yarn-*.cjs bundle
       - name: Release the .mcpb
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" dist/*.mcpb --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+          NOTES: ${{ steps.notes.outputs.notes-file }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" dist/*.mcpb --title "$GITHUB_REF_NAME" --notes-file "$NOTES"
