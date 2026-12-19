@@ -196,7 +196,9 @@ Yarn is vendored in `.yarn/releases`: any installed Yarn runs that version, and 
 `node .yarn/releases/yarn-*.cjs` does. Dependencies run no install scripts.
 
 The version is written once, in `package.json`: `yarn version <x.y.z>` sets it, and the bundle and
-the CLI take it from there. A `v*` tag that matches it publishes the `.mcpb` as a GitHub release.
+the CLI take it from there. A `v*` tag that matches it publishes the `.mcpb` as a GitHub release,
+whose notes are the version's section of [CHANGELOG.md](CHANGELOG.md): a change someone using the
+bridge could notice adds its line under `[Unreleased]`, and a release dates that section.
 
 ## License
 
