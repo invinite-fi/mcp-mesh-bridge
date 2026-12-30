@@ -83,6 +83,14 @@ const initialize = (c: Claude) =>
     clientInfo: { name: 'test', version: '1' },
   });
 
+/** A store that holds a sign-in to `fake`. */
+const signedInStore = async (fake: Fake) => {
+  const store = memoryStore();
+  await initialize(await connect(fake.mcp, store, browser().open));
+  fake.initializes = 0;
+  return store;
+};
+
 /** What a 2026-07-28 client sends in each request's `_meta`, in place of `initialize`. */
 const ENVELOPE = {
   'io.modelcontextprotocol/protocolVersion': MODERN,
@@ -442,7 +450,7 @@ test('tools changing on the server have upload support asked again', async () =>
 test('a 2026-07-28 request carries its version, method and name as headers', async () => {
   const fake = await started();
   const lines: string[] = [];
-  const claude = await connect(fake.mcp, memoryStore(), browser().open, {
+  const claude = await connect(fake.mcp, await signedInStore(fake), browser().open, {
     log: (m) => lines.push(m),
   });
 
@@ -469,7 +477,7 @@ test('a 2026-07-28 request carries its version, method and name as headers', asy
 
 test("a server's JSON-RPC error answered with 400 reaches Claude as the server wrote it", async () => {
   const fake = await started();
-  const claude = await connect(fake.mcp, memoryStore(), browser().open);
+  const claude = await connect(fake.mcp, await signedInStore(fake), browser().open);
   const answer = await claude.request(
     'server/discover',
     enveloped({}, { 'io.modelcontextprotocol/protocolVersion': '2099-01-01' }),
@@ -486,7 +494,7 @@ test("the bridge's own requests carry the envelope of a 2026-07-28 client", asyn
   await writeFile(sample, '%PDF-1.7\nmodern\n');
 
   const fake = await started({ uploads: true });
-  const claude = await connect(fake.mcp, memoryStore(), browser().open);
+  const claude = await connect(fake.mcp, await signedInStore(fake), browser().open);
   await claude.request('server/discover', enveloped());
 
   const upload = result(
@@ -515,4 +523,17 @@ test('the client and what it declares are logged as it connects', () => {
     describeClient(undefined),
     'an unnamed client connected: protocol none, capabilities {}',
   );
+});
+
+test('a `server/discover` that needs a sign-in is refused, and `initialize` opens the browser', async () => {
+  const fake = await started();
+  const b = browser();
+  const claude = await connect(fake.mcp, memoryStore(), b.open);
+  const refused = await claude.request('server/discover', enveloped());
+  assert.ok('error' in refused && /not signed in/.test(refused.error.message));
+  assert.equal(b.opened.length, 0);
+
+  assert.equal(result(await initialize(claude)).protocolVersion, VERSION);
+  assert.equal(b.opened.length, 1);
+  assert.ok('result' in (await claude.request('server/discover', enveloped())));
 });

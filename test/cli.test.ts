@@ -30,12 +30,14 @@ test('Claude Desktop settings come from the environment, unfilled ones ignored',
     MCP_MESH_BRIDGE_PORT: '${user_config.callback_port}',
     MCP_MESH_BRIDGE_CLIENT_ID: '',
     MCP_MESH_BRIDGE_CLIENT_SECRET: 's3cret',
+    MCP_MESH_BRIDGE_CLIENT_NAME: 'Example Knowledge (Claude Desktop)',
   });
   assert.ok(!('exit' in o));
   assert.equal(o.mode, 'bridge');
   assert.equal(o.port, portFor(URL_A));
   assert.equal(o.clientId, undefined);
   assert.equal(o.clientSecret, 's3cret');
+  assert.equal(o.clientName, 'Example Knowledge (Claude Desktop)');
 });
 
 test('bad input is refused with a reason', () => {

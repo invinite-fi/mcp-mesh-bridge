@@ -1,6 +1,7 @@
 // Signing in to a server: the OAuth client the SDK's `auth()` drives
 // (discovery, dynamic client registration, PKCE, refresh), with the browser
 // sent back to a loopback callback on this machine.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -26,6 +27,8 @@ export type Saved = {
   client?: OAuthClientInformationMixed;
   /** The callback the client was registered with. */
   redirectUrl?: string;
+  /** The name the client was registered under. */
+  clientName?: string;
   tokens?: OAuthTokens;
 };
 
@@ -36,6 +39,8 @@ export type SignInOptions = {
   /** A client registered with the server beforehand, for one without dynamic registration. */
   clientId?: string;
   clientSecret?: string;
+  /** The name to register under, which the server's sign-in may show. */
+  clientName?: string;
   store: SecretStore;
   openBrowser: (url: string) => void | Promise<void>;
   log: (message: string) => void;
@@ -45,10 +50,15 @@ export type SignInOptions = {
 
 export type SignIn = {
   provider: OAuthClientProvider;
-  /** The authorization code, once the browser comes back with it. */
-  code: () => Promise<string>;
+  /**
+   * The authorization code, once the browser comes back with it; undefined
+   * once another copy of the bridge has signed in and stored the tokens.
+   */
+  code: () => Promise<string | undefined>;
   /** The code has been exchanged: stop listening, forget the flow. */
   done: () => void;
+  /** Run `job`, whose requests fail rather than open the browser. */
+  quietly: <T>(job: () => Promise<T>) => Promise<T>;
 };
 
 /** A browser sign-in under way. One at a time: a request meeting a 401 during it joins it. */
@@ -57,7 +67,9 @@ type Flow = {
   /** The verifier of the authorization URL that was opened. */
   verifier?: string;
   opened: boolean;
-  code: Promise<string>;
+  /** The client that address names, which the code is bound to. */
+  client?: OAuthClientInformationMixed;
+  code: Promise<string | undefined>;
   server?: Server;
 };
 
@@ -66,6 +78,11 @@ type Stored = { saved: Saved } | { absent: true } | { failed: true };
 
 const CLIENT_NAME = 'MCP Mesh Bridge';
 const TIMEOUT = 5 * 60_000;
+/** Where a bridge that holds the callback port says, in a header, which server it signs in to. */
+const HOLDER_PATH = '/holder';
+const HOLDER_HEADER = 'mcp-mesh-bridge';
+/** How often a copy waiting for another's sign-in asks whether it is still under way. */
+const POLL = 500;
 
 export const isLoopback = (hostname: string): boolean =>
   hostname === 'localhost' ||
@@ -107,15 +124,18 @@ const page = (title: string, text: string): string =>
 export const signIn = (opts: SignInOptions): SignIn => {
   const key = keyFor(opts.serverUrl);
   const server = new URL(opts.serverUrl);
-  const redirectUrl = `http://127.0.0.1:${opts.port}/callback`;
+  const callbackOrigin = `http://127.0.0.1:${opts.port}`;
+  const redirectUrl = `${callbackOrigin}/callback`;
+  const clientName = opts.clientName ?? CLIENT_NAME;
   let saved: Saved | undefined;
   /** The store held an entry when this process last read or wrote it. */
   let stored = false;
   let discovery: OAuthDiscoveryState | undefined;
   let flow: Flow | undefined;
-  let settle: { resolve: (code: string) => void; reject: (e: Error) => void } | undefined;
+  let settle: { resolve: (code?: string) => void; reject: (e: Error) => void } | undefined;
   /** Verifiers by their challenge: the opened URL's challenge picks its own. */
   const verifiers = new Map<string, string>();
+  const quiet = new AsyncLocalStorage<boolean>();
 
   /** An entry that is there but cannot be read is said so, and is not taken for a sign-out. */
   const readStore = async (): Promise<Stored> => {
@@ -184,7 +204,7 @@ export const signIn = (opts: SignInOptions): SignIn => {
   };
 
   const newFlow = (): Flow => {
-    const code = new Promise<string>((resolve, reject) => {
+    const code = new Promise<string | undefined>((resolve, reject) => {
       const timer = setTimeout(
         () => end(new Error('the sign-in was not finished in time; try again')),
         opts.timeout ?? TIMEOUT,
@@ -204,6 +224,10 @@ export const signIn = (opts: SignInOptions): SignIn => {
     new Promise((resolve, reject) => {
       const s = createServer((req, res) => {
         const url = new URL(req.url ?? '/', redirectUrl);
+        if (url.pathname === HOLDER_PATH) {
+          res.writeHead(204, { [HOLDER_HEADER]: key }).end();
+          return;
+        }
         if (url.pathname !== '/callback') {
           res.writeHead(404).end();
           return;
@@ -231,18 +255,49 @@ export const signIn = (opts: SignInOptions): SignIn => {
         res.end(page('Signed in', 'You can close this tab and return to Claude.'));
         settle?.resolve(code);
       });
-      s.once('error', (e: NodeJS.ErrnoException) =>
-        reject(
-          e.code === 'EADDRINUSE' || e.code === 'EACCES'
-            ? new Error(`port ${opts.port} cannot be used (${e.code}); choose another sign-in port`)
-            : e,
-        ),
-      );
+      s.once('error', reject);
       s.listen(opts.port, '127.0.0.1', () => {
         f.server = s;
         resolve();
       });
     });
+
+  const portError = (e: NodeJS.ErrnoException): Error =>
+    e.code === 'EADDRINUSE' || e.code === 'EACCES'
+      ? new Error(`port ${opts.port} cannot be used (${e.code}); choose another sign-in port`)
+      : e;
+
+  /** Whether the callback port is held by another copy of the bridge, signing in to this server. */
+  const heldByCopy = async (): Promise<boolean> => {
+    try {
+      const r = await fetch(`${callbackOrigin}${HOLDER_PATH}`, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(1_000),
+      });
+      await r.body?.cancel();
+      return r.headers.get(HOLDER_HEADER) === key;
+    } catch {
+      return false;
+    }
+  };
+
+  /** Take up tokens another copy stored since `had` was this process's access token. */
+  const takeUp = async (had: string | undefined): Promise<boolean> => {
+    const now = await readStore();
+    const token = 'saved' in now ? now.saved.tokens?.access_token : undefined;
+    if (!token || token === had) return false;
+    adopt(now);
+    return true;
+  };
+
+  /** End `f` as the copy holding the port ends its sign-in: it stores the tokens, then lets go. */
+  const follow = async (f: Flow, had: string | undefined): Promise<void> => {
+    while (flow === f && (await heldByCopy())) await new Promise((r) => setTimeout(r, POLL));
+    const signedIn = await takeUp(had);
+    if (flow !== f) return;
+    if (signedIn) settle?.resolve();
+    else end(new Error('the sign-in was not finished; try again'));
+  };
 
   const provider: OAuthClientProvider = {
     get redirectUrl() {
@@ -250,31 +305,40 @@ export const signIn = (opts: SignInOptions): SignIn => {
     },
     get clientMetadata(): OAuthClientMetadata {
       return {
-        client_name: CLIENT_NAME,
+        client_name: clientName,
         redirect_uris: [redirectUrl],
         grant_types: ['authorization_code', 'refresh_token'],
         response_types: ['code'],
         token_endpoint_auth_method: opts.clientSecret ? 'client_secret_post' : 'none',
       };
     },
-    state: () => (flow ??= newFlow()).state,
+    state: () => (quiet.getStore() ? '' : (flow ??= newFlow()).state),
     clientInformation: async () => {
       // Every `auth()` asks this first, before it refreshes: take up what
       // another process stored meanwhile, such as a refresh token it rotated.
       const s = adopt(await readStore());
       if (opts.clientId) return configuredClient(s.client, opts.clientId, opts.clientSecret);
+      if (flow?.client) return flow.client;
       // A client registered for another callback, as with another port, cannot sign in here.
-      return s.redirectUrl === redirectUrl ? s.client : undefined;
+      if (s.redirectUrl !== redirectUrl) return undefined;
+      // A refresh token is good only for the client it was issued to, so a new
+      // name is registered at the next browser sign-in.
+      return s.clientName === clientName || s.tokens?.refresh_token ? s.client : undefined;
     },
     saveClientInformation: (client) => {
       const c = { ...client };
       // A configured client's secret stays in the settings.
       if (opts.clientId && c.client_id === opts.clientId) delete c.client_secret;
-      return persist((s) => ({ ...s, client: c, redirectUrl }));
+      return persist((s) => ({ ...s, client: c, redirectUrl, clientName }));
     },
     tokens: async () => (await load()).tokens,
-    saveTokens: (tokens) => persist((s) => ({ ...s, tokens })),
+    saveTokens: (tokens) => {
+      // Another copy may have registered a client since the browser opened.
+      const own = flow?.client && { client: flow.client, redirectUrl, clientName };
+      return persist((s) => ({ ...s, ...own, tokens }));
+    },
     saveCodeVerifier: (verifier) => {
+      if (quiet.getStore()) return;
       flow ??= newFlow();
       verifiers.set(challengeOf(verifier), verifier);
     },
@@ -283,6 +347,7 @@ export const signIn = (opts: SignInOptions): SignIn => {
       return flow.verifier;
     },
     redirectToAuthorization: async (authorizationUrl) => {
+      if (quiet.getStore()) throw new Error('not signed in');
       const f = (flow ??= newFlow());
       // A request meeting a 401 during a sign-in joins it, keeping its verifier.
       if (f.opened) return;
@@ -301,12 +366,30 @@ export const signIn = (opts: SignInOptions): SignIn => {
       }
       f.verifier = verifier;
       f.opened = true;
+      const had = saved?.tokens?.access_token;
+      let refused: NodeJS.ErrnoException | undefined;
       try {
         await listen(f);
       } catch (e) {
-        end(e as Error);
-        throw e;
+        refused = e as NodeJS.ErrnoException;
       }
+      if (refused?.code === 'EADDRINUSE' && (await heldByCopy())) {
+        opts.log(`another copy of the bridge is signing in to ${server.origin}; waiting for it`);
+        void follow(f, had);
+        return;
+      }
+      // Another copy may have signed in, and let go of the port, just now.
+      if (await takeUp(had)) {
+        settle?.resolve();
+        return;
+      }
+      if (refused) {
+        const error = portError(refused);
+        end(error);
+        throw error;
+      }
+      const client = saved?.client;
+      if (client?.client_id === authorizationUrl.searchParams.get('client_id')) f.client = client;
       opts.log(`signing in to ${server.origin} at ${authorizationUrl.origin} in your browser`);
       opts.log(`if no browser opens, visit ${authorizationUrl.href}`);
       await opts.openBrowser(authorizationUrl.href);
@@ -346,6 +429,7 @@ export const signIn = (opts: SignInOptions): SignIn => {
       return flow.code;
     },
     done: () => end(),
+    quietly: (job) => quiet.run(true, job),
   };
 };
 

@@ -242,7 +242,7 @@ export const bridge = async (local: Transport, opts: BridgeOptions): Promise<voi
     (signingIn ??= (async () => {
       try {
         const code = await opts.signIn.code();
-        await remote.finishAuth(code);
+        if (code !== undefined) await remote.finishAuth(code);
         log(`signed in to ${url.origin}`);
       } finally {
         opts.signIn.done();
@@ -464,7 +464,13 @@ export const bridge = async (local: Transport, opts: BridgeOptions): Promise<voi
       toolsListPending.set(m.id, { hasCursor });
     }
     try {
-      await sendWithSession(m);
+      // Claude Desktop asks `server/discover` of a copy of the bridge it stops
+      // seconds later, so a sign-in opened for it would have nowhere to return.
+      if (isJSONRPCRequest(m) && m.method === 'server/discover') {
+        await opts.signIn.quietly(() => sendWithSession(m));
+      } else {
+        await sendWithSession(m);
+      }
     } catch (e) {
       if (isToolsList) toolsListPending.delete(m.id);
       throw e;

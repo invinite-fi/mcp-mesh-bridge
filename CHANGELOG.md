@@ -6,6 +6,18 @@ Notable changes to mcp-mesh-bridge. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Client name:** the bridge registers as its display name and `(Claude Desktop)`, such as
+  `Example Knowledge (Claude Desktop)`, so a server's sign-in page can say what is asking. It
+  takes effect at the next browser sign-in.
+
+### Fixed
+
+- One expired sign-in opened several browser tabs, as each copy of the bridge Claude Desktop runs
+  opened its own. One copy now opens the browser and the others wait for it.
+- A sign-in failed with "port cannot be used" while another copy of the bridge was signing in.
+
 ## [0.1.6] - 2026-12-01
 
 ### Added

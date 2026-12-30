@@ -43,6 +43,8 @@ if (values.url) {
   delete manifest.user_config;
   manifest.server.mcp_config.env = { MCP_MESH_BRIDGE_URL: values.url };
 }
+// The name a server's sign-in may show, so that a person knows which app opened it.
+manifest.server.mcp_config.env.MCP_MESH_BRIDGE_CLIENT_NAME = `${manifest.display_name} (Claude Desktop)`;
 
 const stage = join(root, 'dist', 'stage');
 await rm(stage, { recursive: true, force: true });
