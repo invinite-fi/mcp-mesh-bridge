@@ -16,6 +16,8 @@ export type Fake = {
   base: string;
   mcp: URL;
   registrations: number;
+  /** The names clients registered under. */
+  names: unknown[];
   grants: string[];
   /** Tokens revoked, with the client that asked. */
   revoked: { token: string; clientId: string }[];
@@ -84,6 +86,7 @@ export const startFake = async (
     base: '',
     mcp: new URL('http://127.0.0.1/'),
     registrations: 0,
+    names: [],
     grants: [],
     revoked: [],
     initializes: 0,
@@ -133,6 +136,7 @@ export const startFake = async (
     if (path === '/register' && req.method === 'POST') {
       const meta = JSON.parse(await body(req)) as Record<string, unknown>;
       const clientId = `client-${++fake.registrations}`;
+      fake.names.push(meta.client_name);
       clients.add(clientId);
       json(res, 201, { ...meta, client_id: clientId, client_id_issued_at: 1 });
       return;

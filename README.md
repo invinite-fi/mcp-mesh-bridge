@@ -68,6 +68,9 @@ The first time Claude uses the server, the bridge opens your browser at the serv
 you are done, the browser returns to `http://127.0.0.1:<port>/callback` on your own machine, and the
 bridge takes over from there.
 
+Claude Desktop runs several copies of the bridge. One opens the browser, and the others wait for that
+sign-in and use it.
+
 The bridge finds the server's sign-in itself (OAuth protected resource and authorization server
 metadata), registers itself as a client if the server allows it, and uses PKCE. It refreshes the
 access token when it expires, so you sign in again only when the server asks you to.
@@ -118,7 +121,8 @@ It writes its own messages to stderr only. Stdout carries MCP.
 ## A branded build
 
 An organisation can build its own copy, with its own name and its server's URL built in. It asks
-nothing at install; the sign-in port is chosen from the URL.
+nothing at install; the sign-in port is chosen from the URL. It registers with the server as
+`Example Knowledge (Claude Desktop)`, which the server's sign-in page may show.
 
 ```sh
 yarn install --immutable

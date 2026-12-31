@@ -27,7 +27,8 @@ Usage: mcp-mesh-bridge <server-url> [options]
   --version, --help
 
 Environment, as Claude Desktop sets it: MCP_MESH_BRIDGE_URL, MCP_MESH_BRIDGE_PORT,
-MCP_MESH_BRIDGE_CLIENT_ID, MCP_MESH_BRIDGE_CLIENT_SECRET.`;
+MCP_MESH_BRIDGE_CLIENT_ID, MCP_MESH_BRIDGE_CLIENT_SECRET, and MCP_MESH_BRIDGE_CLIENT_NAME,
+the name the server's sign-in may show.`;
 
 export type Options = {
   mode: 'bridge' | 'login' | 'logout';
@@ -35,6 +36,7 @@ export type Options = {
   port: number;
   clientId?: string;
   clientSecret?: string;
+  clientName?: string;
 };
 
 export type Parsed = Options | { exit: number; message: string };
@@ -50,6 +52,7 @@ export const parse = (argv: string[], env: NodeJS.ProcessEnv): Parsed => {
   let port = setting(env.MCP_MESH_BRIDGE_PORT);
   let clientId = setting(env.MCP_MESH_BRIDGE_CLIENT_ID);
   const clientSecret = setting(env.MCP_MESH_BRIDGE_CLIENT_SECRET);
+  const clientName = setting(env.MCP_MESH_BRIDGE_CLIENT_NAME);
   let mode: Options['mode'] = 'bridge';
 
   for (let i = 0; i < argv.length; i++) {
@@ -86,6 +89,7 @@ export const parse = (argv: string[], env: NodeJS.ProcessEnv): Parsed => {
     port: portNumber,
     ...(clientId ? { clientId } : {}),
     ...(clientSecret ? { clientSecret } : {}),
+    ...(clientName ? { clientName } : {}),
   };
 };
 
@@ -202,6 +206,7 @@ export const main = async (
     port: parsed.port,
     ...(parsed.clientId ? { clientId: parsed.clientId } : {}),
     ...(parsed.clientSecret ? { clientSecret: parsed.clientSecret } : {}),
+    ...(parsed.clientName ? { clientName: parsed.clientName } : {}),
     store,
     openBrowser: openInBrowser,
     log,
@@ -211,7 +216,9 @@ export const main = async (
     try {
       if ((await auth(session.provider, { serverUrl: url, fetchFn })) === 'REDIRECT') {
         const code = await session.code();
-        await auth(session.provider, { serverUrl: url, authorizationCode: code, fetchFn });
+        if (code !== undefined) {
+          await auth(session.provider, { serverUrl: url, authorizationCode: code, fetchFn });
+        }
       }
       log(`signed in to ${url.origin}; kept in ${store.where}`);
       return 0;

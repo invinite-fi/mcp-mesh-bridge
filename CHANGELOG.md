@@ -6,6 +6,20 @@ Notable changes to mcp-mesh-bridge. The format follows
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-31
+
+### Changed
+
+- **Client name:** the bridge registers as its display name and `(Claude Desktop)`, such as
+  `Example Knowledge (Claude Desktop)`, so a server's sign-in page can say what is asking. It
+  takes effect at the next browser sign-in.
+
+### Fixed
+
+- One expired sign-in opened several browser tabs, as each copy of the bridge Claude Desktop runs
+  opened its own. One copy now opens the browser and the others wait for it.
+- A sign-in failed with "port cannot be used" while another copy of the bridge was signing in.
+
 ## [0.1.6] - 2026-12-01
 
 ### Added
@@ -68,7 +82,8 @@ Notable changes to mcp-mesh-bridge. The format follows
   private network, signing in with OAuth. `--logout` signs out; `yarn bundle:branded` builds
   an organisation's own extension with the server URL built in.
 
-[Unreleased]: https://github.com/invinite-fi/mcp-mesh-bridge/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/invinite-fi/mcp-mesh-bridge/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/invinite-fi/mcp-mesh-bridge/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/invinite-fi/mcp-mesh-bridge/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/invinite-fi/mcp-mesh-bridge/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/invinite-fi/mcp-mesh-bridge/compare/v0.1.3...v0.1.4

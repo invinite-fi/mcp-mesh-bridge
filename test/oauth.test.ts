@@ -40,11 +40,17 @@ const session = async (
   return { s, store, b, logs, key: keyFor(serverUrl) };
 };
 
+/** Exchange the code the browser comes back with, unless another copy signed in. */
+const finish = async (s: SignIn, url: URL, fetchFn = guardedFetch()) => {
+  const code = await s.code();
+  if (code === undefined) return 'ELSEWHERE';
+  return auth(s.provider, { serverUrl: url, authorizationCode: code, fetchFn });
+};
+
 /** Sign in as `--login` does. */
 const login = async (s: SignIn, url: URL, fetchFn = guardedFetch()) => {
   if ((await auth(s.provider, { serverUrl: url, fetchFn })) === 'REDIRECT') {
-    const code = await s.code();
-    await auth(s.provider, { serverUrl: url, authorizationCode: code, fetchFn });
+    await finish(s, url, fetchFn);
   }
   s.done();
 };
@@ -173,11 +179,7 @@ test('first sign-ins started together register one client and open one browser',
   assert.deepEqual(results, ['REDIRECT', 'REDIRECT', 'REDIRECT']);
   assert.equal(f.registrations, 1);
   assert.equal(b.opened.length, 1);
-  const code = await s.code();
-  assert.equal(
-    await auth(s.provider, { serverUrl: f.mcp, authorizationCode: code, fetchFn }),
-    'AUTHORIZED',
-  );
+  assert.equal(await finish(s, f.mcp, fetchFn), 'AUTHORIZED');
   s.done();
   assert.ok((JSON.parse(store.entries.get(key) ?? '{}') as { tokens?: unknown }).tokens);
 });
@@ -197,6 +199,105 @@ test('a callback port in use fails the sign-in, and the next one starts afresh',
 
   await login(s, f.mcp);
   assert.equal(b.opened.length, 1);
+});
+
+/** Two copies of the bridge for one server, the first waiting for a person at its browser. */
+const copies = async () => {
+  const f = await fake();
+  const port = await freePort();
+  let url = '';
+  const one = await session(f.mcp.href, { port, openBrowser: (u) => void (url = u) });
+  const two = await session(f.mcp.href, { port }, one.store);
+  const start = (s: SignIn) => auth(s.provider, { serverUrl: f.mcp, fetchFn: guardedFetch() });
+  assert.equal(await start(one.s), 'REDIRECT');
+  assert.equal(await start(two.s), 'REDIRECT');
+  assert.equal(two.b.opened.length, 0);
+  assert.match(two.logs.join('\n'), /another copy of the bridge is signing in/);
+  return { f, one, two, person: () => browser().open(url) };
+};
+
+test('a copy of the bridge waits for the sign-in another has open, and uses it', async () => {
+  const { f, one, two, person } = await copies();
+  await person();
+  assert.equal(await finish(one.s, f.mcp), 'AUTHORIZED');
+  one.s.done();
+  assert.equal(await finish(two.s, f.mcp), 'ELSEWHERE');
+  two.s.done();
+  assert.ok(f.valid.has((await two.s.provider.tokens())?.access_token ?? ''));
+  assert.deepEqual(f.grants, ['authorization_code']);
+  assert.equal(two.b.opened.length, 0);
+});
+
+test('a copy waiting for a sign-in nobody finishes fails, opening no browser', async () => {
+  const { one, two } = await copies();
+  one.s.done();
+  await assert.rejects(two.s.code(), /not finished/);
+  assert.equal(two.b.opened.length, 0);
+});
+
+test('a sign-in another copy finished as this one began is used', async () => {
+  const f = await fake();
+  const { s, b, store, key } = await session(f.mcp.href);
+  const state = s.provider.state?.bind(s.provider);
+  s.provider.state = () => {
+    const entry = JSON.parse(store.entries.get(key) ?? '{}') as object;
+    const tokens = { access_token: 'theirs', token_type: 'Bearer' };
+    store.entries.set(key, JSON.stringify({ ...entry, tokens }));
+    return state?.() ?? '';
+  };
+  await auth(s.provider, { serverUrl: f.mcp, fetchFn: guardedFetch() });
+  assert.equal(await s.code(), undefined);
+  assert.equal((await s.provider.tokens())?.access_token, 'theirs');
+  assert.equal(b.opened.length, 0);
+});
+
+test('a client another copy registered meanwhile does not break the sign-in under way', async () => {
+  const f = await fake();
+  let url = '';
+  const { s, store, key } = await session(f.mcp.href, { openBrowser: (u) => void (url = u) });
+  await auth(s.provider, { serverUrl: f.mcp, fetchFn: guardedFetch() });
+  const entry = JSON.parse(store.entries.get(key) ?? '{}') as object;
+  store.entries.set(key, JSON.stringify({ ...entry, client: { client_id: 'theirs' } }));
+  await browser().open(url);
+  assert.equal(await finish(s, f.mcp), 'AUTHORIZED');
+  const saved = JSON.parse(store.entries.get(key) ?? '{}') as { client?: { client_id: string } };
+  assert.equal(saved.client?.client_id, 'client-1');
+});
+
+test('a quiet request that needs a sign-in fails, and leaves the next one to open the browser', async () => {
+  const f = await fake();
+  const { s, b } = await session(f.mcp.href);
+  await assert.rejects(
+    s.quietly(() => auth(s.provider, { serverUrl: f.mcp, fetchFn: guardedFetch() })),
+    /not signed in/,
+  );
+  await assert.rejects(s.code(), /no sign-in is under way/);
+  assert.equal(b.opened.length, 0);
+  await login(s, f.mcp);
+  assert.equal(b.opened.length, 1);
+});
+
+test('a new name is registered at the next browser sign-in, and not before', async () => {
+  const f = await fake();
+  const port = await freePort();
+  const old = await session(f.mcp.href, { port });
+  await login(old.s, f.mcp);
+
+  const { s, b, store, key } = await session(
+    f.mcp.href,
+    { port, clientName: 'Example Knowledge (Claude Desktop)' },
+    old.store,
+  );
+  await login(s, f.mcp);
+  assert.equal(b.opened.length, 0, 'the stored sign-in is refreshed');
+
+  // The server ends the sign-in.
+  const entry = JSON.parse(store.entries.get(key) ?? '{}') as { tokens: object };
+  const tokens = { ...entry.tokens, refresh_token: 'ended' };
+  store.entries.set(key, JSON.stringify({ ...entry, tokens }));
+  await login(s, f.mcp);
+  assert.equal(b.opened.length, 1);
+  assert.deepEqual(f.names, ['MCP Mesh Bridge', 'Example Knowledge (Claude Desktop)']);
 });
 
 test('a sign-in not finished in time stops listening', async () => {
